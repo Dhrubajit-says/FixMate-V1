@@ -368,25 +368,32 @@ This email was sent from an automated system. Please do not reply to this email.
     try {
       const { adminNotes = '', adminFeedback = '', applicationId } = options;
       
-      // In development mode or if SMTP is not configured, log the email to console
-      if (process.env.NODE_ENV === 'development' || !this.transporter) {
+      // Always log email details for debugging
         console.log('\n' + '='.repeat(60));
-        console.log('📧 VENDOR STATUS EMAIL (DEVELOPMENT MODE)');
+      console.log('📧 SENDING VENDOR STATUS EMAIL');
         console.log('='.repeat(60));
-        console.log(`📧 Email: ${email}`);
+      console.log(`📧 To: ${email}`);
         console.log(`🏢 Company: ${companyName}`);
         console.log(`📋 Status: ${status.toUpperCase()}`);
         console.log(`🆔 Application ID: ${applicationId}`);
         if (adminNotes) console.log(`📝 Admin Notes: ${adminNotes}`);
         if (adminFeedback) console.log(`💬 Admin Feedback: ${adminFeedback}`);
-        console.log('='.repeat(60));
-        console.log('💡 This email would be sent to the vendor in production');
+      console.log(`🔧 SMTP Configured: ${!!this.transporter}`);
+      console.log(`🌍 Environment: ${process.env.NODE_ENV || 'development'}`);
         console.log('='.repeat(60) + '\n');
+      
+      // In development mode without SMTP, log to console but still show the email would be sent
+      if (!this.transporter) {
+        console.warn('⚠️ WARNING: SMTP not configured - email cannot be sent!');
+        console.warn('⚠️ Please configure EMAIL_USER and EMAIL_PASS in .env file');
+        console.warn('⚠️ For Gmail: Use App Password (not regular password)');
+        console.log('💡 Email content logged above for verification\n');
         
         return {
-          success: true,
-          messageId: 'dev-mode-' + Date.now(),
-          message: 'Vendor status email logged to console (development mode)'
+          success: false,
+          messageId: 'no-smtp-' + Date.now(),
+          message: 'SMTP not configured - email not sent',
+          warning: 'Please configure EMAIL_USER and EMAIL_PASS in environment variables'
         };
       }
       
@@ -461,6 +468,18 @@ This email was sent from an automated system. Please do not reply to this email.
    */
   generateVendorStatusEmailHTML(companyName, status, adminNotes, adminFeedback, applicationId) {
     const statusConfig = this.getStatusConfig(status);
+    const currentYear = new Date().getFullYear();
+    const formattedDate = new Date().toLocaleDateString('en-US', { 
+      weekday: 'long', 
+      year: 'numeric', 
+      month: 'long', 
+      day: 'numeric' 
+    });
+    
+    // Logo configuration - can be customized via environment variables
+    const logoUrl = process.env.EMAIL_LOGO_URL || '';
+    const brandName = process.env.COMPANY_NAME || 'FixMate';
+    const hasLogo = !!logoUrl;
     
     return `
     <!DOCTYPE html>
@@ -468,143 +487,199 @@ This email was sent from an automated system. Please do not reply to this email.
     <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>FixMate Application Update</title>
-        <style>
-            body {
-                font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-                line-height: 1.6;
-                color: #333;
-                max-width: 600px;
-                margin: 0 auto;
-                padding: 20px;
-                background-color: #f8fafc;
-            }
-            .container {
-                background: white;
-                padding: 40px;
-                border-radius: 12px;
-                box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-            }
-            .header {
-                text-align: center;
-                margin-bottom: 30px;
-            }
-            .logo {
-                font-size: 28px;
-                font-weight: bold;
-                color: #3b82f6;
-                margin-bottom: 10px;
-            }
-            .status-badge {
-                background: ${statusConfig.bgColor};
-                color: ${statusConfig.textColor};
-                font-size: 18px;
-                font-weight: bold;
-                padding: 15px 25px;
-                text-align: center;
-                border-radius: 8px;
-                margin: 30px 0;
-                text-transform: uppercase;
-                letter-spacing: 1px;
-            }
-            .info-box {
-                background: #f0f9ff;
-                border: 1px solid #0ea5e9;
-                color: #0c4a6e;
-                padding: 20px;
-                border-radius: 8px;
-                margin: 20px 0;
-            }
-            .feedback-box {
-                background: #fefce8;
-                border: 1px solid #eab308;
-                color: #713f12;
-                padding: 20px;
-                border-radius: 8px;
-                margin: 20px 0;
-            }
-            .footer {
-                text-align: center;
-                margin-top: 30px;
-                padding-top: 20px;
-                border-top: 1px solid #e5e7eb;
-                color: #6b7280;
-                font-size: 14px;
-            }
-            .cta-button {
-                display: inline-block;
-                background: #3b82f6;
-                color: white;
-                padding: 12px 24px;
-                text-decoration: none;
-                border-radius: 6px;
-                font-weight: bold;
-                margin: 20px 0;
-            }
+        <title>${brandName} Application Update</title>
+        <!--[if mso]>
+        <style type="text/css">
+            body, table, td {font-family: Arial, Helvetica, sans-serif !important;}
         </style>
+        <![endif]-->
     </head>
-    <body>
-        <div class="container">
-            <div class="header">
-                <div class="logo">
-                    <div class="logo-icon">F</div>
-                    FixMate
-                </div>
-                <h1 style="color: #1f2937; margin: 0;">Application Status Update</h1>
-            </div>
-            
-            <p>Dear ${companyName} Team,</p>
-            
-            <p>We have an update regarding your vendor application with FixMate.</p>
-            
-            <div class="status-badge">
-                ${statusConfig.title}
-            </div>
-            
+    <body style="margin: 0; padding: 0; background-color: #f5f7fa; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #f5f7fa; padding: 40px 0;">
+            <tr>
+                <td align="center">
+                    <!-- Main Container -->
+                    <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="background-color: #ffffff; border-radius: 16px; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.07); overflow: hidden; max-width: 600px;">
+                        
+                        <!-- Header with Gradient -->
+                        <tr>
+                            <td style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 40px 30px; text-align: center;">
+                                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                                    <tr>
+                                        <td align="center">
+                                            ${hasLogo ? `
+                                            <!-- Company Logo -->
+                                            <img src="${logoUrl}" alt="${brandName} Logo" style="max-width: 180px; height: auto; margin-bottom: 20px; display: block; margin-left: auto; margin-right: auto;" />
+                                            ` : `
+                                            <!-- Fallback: Company Name -->
+                                            <h1 style="color: #ffffff; margin: 0 0 15px 0; font-size: 32px; font-weight: 700; letter-spacing: -0.5px;">${brandName}</h1>
+                                            `}
+                                            <p style="color: rgba(255, 255, 255, 0.95); margin: 0; font-size: 18px; font-weight: 500; letter-spacing: 0.5px;">Vendor Application Update</p>
+                                        </td>
+                                    </tr>
+                                </table>
+                            </td>
+                        </tr>
+                        
+                        <!-- Status Badge -->
+                        <tr>
+                            <td style="padding: 0 30px;">
+                                <div style="margin-top: -30px; background: ${statusConfig.bgColor}; border-radius: 12px; padding: 20px; text-align: center; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);">
+                                    <div style="color: ${statusConfig.textColor}; font-size: 16px; font-weight: 700; text-transform: uppercase; letter-spacing: 2px; margin-bottom: 8px;">${statusConfig.badge || status.toUpperCase().replace('_', ' ')}</div>
+                                    <div style="color: ${statusConfig.textColor}; font-size: 24px; font-weight: 700; margin: 0;">${statusConfig.title}</div>
+                                </div>
+                            </td>
+                        </tr>
+                        
+                        <!-- Main Content -->
+                        <tr>
+                            <td style="padding: 40px 30px 30px 30px;">
+                                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                                    <tr>
+                                        <td>
+                                            <p style="color: #1a202c; font-size: 16px; line-height: 24px; margin: 0 0 20px 0;">
+                                                Dear <strong>${companyName}</strong> Team,
+                                            </p>
+                                            <p style="color: #4a5568; font-size: 15px; line-height: 24px; margin: 0 0 25px 0;">
+                                                We have reviewed your vendor application and wanted to provide you with an important update.
+                                            </p>
+                                        </td>
+                                    </tr>
+                                    
+                                    <!-- Status Message -->
+                                    <tr>
+                                        <td style="background: ${statusConfig.messageBg || '#f7fafc'}; border-left: 4px solid ${statusConfig.messageColor || statusConfig.bgColor}; border-radius: 8px; padding: 20px; margin: 20px 0;">
             ${statusConfig.message}
+                                        </td>
+                                    </tr>
             
             ${adminFeedback ? `
-            <div class="feedback-box">
-                <h3 style="margin-top: 0; color: #713f12;">Feedback from our team:</h3>
-                <p style="margin-bottom: 0;">${adminFeedback}</p>
-            </div>
+                                    <!-- Admin Feedback -->
+                                    <tr>
+                                        <td style="padding-top: 20px;">
+                                            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background: #fffbeb; border: 2px solid #fbbf24; border-radius: 12px; padding: 20px;">
+                                                <tr>
+                                                    <td>
+                                                        <h3 style="color: #92400e; margin: 0 0 12px 0; font-size: 16px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;">Review Feedback</h3>
+                                                        <p style="color: #78350f; font-size: 15px; line-height: 24px; margin: 0;">
+                                                            ${adminFeedback}
+                                                        </p>
+                                                    </td>
+                                                </tr>
+                                            </table>
+                                        </td>
+                                    </tr>
             ` : ''}
             
             ${adminNotes ? `
-            <div class="info-box">
-                <h3 style="margin-top: 0; color: #0c4a6e;">Additional Notes:</h3>
-                <p style="margin-bottom: 0;">${adminNotes}</p>
+                                    <!-- Admin Notes -->
+                                    <tr>
+                                        <td style="padding-top: 20px;">
+                                            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background: #eff6ff; border: 2px solid #3b82f6; border-radius: 12px; padding: 20px;">
+                                                <tr>
+                                                    <td>
+                                                        <h3 style="color: #1e40af; margin: 0 0 12px 0; font-size: 16px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;">Administrative Notes</h3>
+                                                        <p style="color: #1e3a8a; font-size: 15px; line-height: 24px; margin: 0;">
+                                                            ${adminNotes}
+                                                        </p>
+                                                    </td>
+                                                </tr>
+                                            </table>
+                                        </td>
+                                    </tr>
+            ` : ''}
+            
+                                    <!-- Application Details -->
+                                    <tr>
+                                        <td style="padding-top: 30px;">
+                                            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background: #f8fafc; border-radius: 12px; padding: 20px; border: 1px solid #e2e8f0;">
+                                                <tr>
+                                                    <td>
+                                                        <h3 style="color: #2d3748; margin: 0 0 15px 0; font-size: 16px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;">Application Details</h3>
+                                                        <table role="presentation" width="100%" cellpadding="8" cellspacing="0" border="0">
+                                                            <tr>
+                                                                <td style="color: #718096; font-size: 14px; padding: 8px 0;">Company:</td>
+                                                                <td style="color: #2d3748; font-size: 14px; font-weight: 600; text-align: right; padding: 8px 0;">${companyName}</td>
+                                                            </tr>
+                                                            <tr style="border-top: 1px solid #e2e8f0;">
+                                                                <td style="color: #718096; font-size: 14px; padding: 8px 0;">Application ID:</td>
+                                                                <td style="color: #2d3748; font-size: 14px; font-weight: 600; text-align: right; padding: 8px 0; font-family: monospace;">${applicationId}</td>
+                                                            </tr>
+                                                            <tr style="border-top: 1px solid #e2e8f0;">
+                                                                <td style="color: #718096; font-size: 14px; padding: 8px 0;">Status:</td>
+                                                                <td style="color: #2d3748; font-size: 14px; font-weight: 600; text-align: right; padding: 8px 0;">${statusConfig.title}</td>
+                                                            </tr>
+                                                            <tr style="border-top: 1px solid #e2e8f0;">
+                                                                <td style="color: #718096; font-size: 14px; padding: 8px 0;">Updated:</td>
+                                                                <td style="color: #2d3748; font-size: 14px; font-weight: 600; text-align: right; padding: 8px 0;">${formattedDate}</td>
+                                                            </tr>
+                                                        </table>
+                                                    </td>
+                                                </tr>
+                                            </table>
+                                        </td>
+                                    </tr>
+                                    
+                                    ${statusConfig.nextSteps ? `
+                                    <!-- Next Steps -->
+                                    <tr>
+                                        <td style="padding-top: 30px;">
+                                            <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); border-radius: 12px; padding: 25px; text-align: center;">
+                                                <h3 style="color: #ffffff; margin: 0 0 15px 0; font-size: 18px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;">Next Steps</h3>
+                                                <p style="color: rgba(255, 255, 255, 0.95); font-size: 15px; line-height: 24px; margin: 0;">
+                                                    ${statusConfig.nextSteps}
+                                                </p>
+                                                ${status === 'approved' ? `
+                                                <div style="margin-top: 20px;">
+                                                    <a href="${process.env.FRONTEND_URL || 'https://fixmate.com'}/vendor/dashboard" style="display: inline-block; background: #ffffff; color: #667eea; padding: 14px 32px; text-decoration: none; border-radius: 8px; font-weight: 700; font-size: 15px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);">
+                                                        Access Vendor Portal
+                                                    </a>
             </div>
             ` : ''}
-            
-            <div class="info-box">
-                <h3 style="margin-top: 0; color: #0c4a6e;">Application Details:</h3>
-                <ul style="margin-bottom: 0; padding-left: 20px;">
-                    <li><strong>Company:</strong> ${companyName}</li>
-                    <li><strong>Application ID:</strong> ${applicationId}</li>
-                    <li><strong>Status:</strong> ${statusConfig.title}</li>
-                    <li><strong>Updated:</strong> ${new Date().toLocaleDateString()}</li>
-                </ul>
-            </div>
-            
-            ${status === 'needs_info' ? `
-            <p><strong>Next Steps:</strong> Please review the feedback above and provide the requested information. You can contact us at support@fixmate.com or reply to this email.</p>
+                                            </div>
+                                        </td>
+                                    </tr>
             ` : ''}
             
-            ${status === 'approved' ? `
-            <p><strong>Next Steps:</strong> Our team will be in touch within 2-3 business days to complete your onboarding process and set up your vendor account.</p>
-            <a href="#" class="cta-button">Access Vendor Portal</a>
-            ` : ''}
-            
-            <p>If you have any questions about this update, please don't hesitate to contact our support team at support@fixmate.com.</p>
-            
-            <div class="footer">
-                <p>Best regards,<br><strong>The FixMate Team</strong></p>
-                <p style="margin-top: 15px;">
-                    This email was sent regarding your vendor application. If you believe you received this email in error, please contact us immediately.
+                                    <!-- Support Section -->
+                                    <tr>
+                                        <td style="padding-top: 30px;">
+                                            <div style="background: #f7fafc; border-radius: 12px; padding: 20px; text-align: center; border: 1px dashed #cbd5e0;">
+                                                <p style="color: #4a5568; font-size: 14px; line-height: 22px; margin: 0;">
+                                                    <strong>Need Help?</strong><br>
+                                                    If you have any questions about this update, our support team is here to help.<br>
+                                                    Email us at <a href="mailto:support@fixmate.com" style="color: #667eea; text-decoration: none; font-weight: 600;">support@fixmate.com</a>
+                                                </p>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                </table>
+                            </td>
+                        </tr>
+                        
+                        <!-- Footer -->
+                        <tr>
+                            <td style="background: #2d3748; padding: 30px; text-align: center;">
+                                <p style="color: #cbd5e0; font-size: 14px; margin: 0 0 10px 0; font-weight: 600;">
+                                    Best regards,<br>
+                                    <strong style="color: #ffffff;">The FixMate Team</strong>
+                                </p>
+                                <p style="color: #a0aec0; font-size: 12px; line-height: 18px; margin: 15px 0 0 0;">
+                                    This email was sent regarding your vendor application with FixMate.<br>
+                                    If you believe you received this email in error, please contact us immediately.
+                                </p>
+                                <div style="margin-top: 20px; padding-top: 20px; border-top: 1px solid #4a5568;">
+                                    <p style="color: #a0aec0; font-size: 11px; margin: 0;">
+                                        © ${currentYear} FixMate. All rights reserved.<br>
+                                        This is an automated message, please do not reply to this email.
                 </p>
             </div>
-        </div>
+                            </td>
+                        </tr>
+                    </table>
+                </td>
+            </tr>
+        </table>
     </body>
     </html>
     `;
@@ -671,34 +746,92 @@ This email was sent regarding your vendor application. If you believe you receiv
       case 'approved':
         return {
           title: 'Application Approved',
-          icon: '',
+          badge: 'APPROVED',
           bgColor: 'linear-gradient(135deg, #10b981, #059669)',
-          textColor: 'white',
-          message: '<p>Congratulations! Your vendor application has been <strong>approved</strong>. Welcome to the FixMate network!</p><p>We are excited to have you as part of our trusted vendor community. Your expertise and services will help us provide excellent home maintenance solutions to our customers.</p>'
+          textColor: '#ffffff',
+          messageBg: '#d1fae5',
+          messageColor: '#065f46',
+          message: `
+            <p style="color: #065f46; font-size: 15px; line-height: 24px; margin: 0 0 15px 0;">
+              <strong style="font-size: 16px;">Congratulations</strong><br>
+              We are pleased to inform you that your vendor application has been <strong>approved</strong>.
+            </p>
+            <p style="color: #047857; font-size: 15px; line-height: 24px; margin: 0;">
+              Welcome to our network. We look forward to working with you as part of our trusted vendor community. 
+              Your expertise and professional services will help us provide exceptional home maintenance solutions to our customers.
+            </p>
+          `,
+          nextSteps: 'Our onboarding team will contact you within 2-3 business days to complete your vendor profile setup and activate your account. You will receive login credentials and access to our vendor portal where you can manage bookings, view customer requests, and track your performance.'
         };
       case 'rejected':
         return {
-          title: 'Application Not Approved',
-          icon: '',
-          bgColor: '#fee2e2',
+          title: 'Application Status Update',
+          badge: 'NOT APPROVED',
+          bgColor: '#fecaca',
           textColor: '#991b1b',
-          message: '<p>After careful review, we are unable to approve your vendor application at this time.</p><p>This decision is based on our current vendor requirements and capacity. We encourage you to review our vendor criteria and consider reapplying in the future.</p>'
+          messageBg: '#fee2e2',
+          messageColor: '#991b1b',
+          message: `
+            <p style="color: #991b1b; font-size: 15px; line-height: 24px; margin: 0 0 15px 0;">
+              Thank you for your interest in partnering with us.
+            </p>
+            <p style="color: #b91c1c; font-size: 15px; line-height: 24px; margin: 0;">
+              After careful review of your application, we are unable to approve it at this time. This decision is based on our current vendor requirements, capacity, and service area needs. We encourage you to review our vendor criteria and consider reapplying in the future when circumstances change.
+            </p>
+          `,
+          nextSteps: 'If you have questions about this decision or would like specific feedback to improve a future application, please contact our vendor relations team at support@fixmate.com.'
         };
       case 'needs_info':
+      case 'on_hold':
         return {
           title: 'Additional Information Required',
-          icon: '',
+          badge: 'ACTION REQUIRED',
           bgColor: '#fef3c7',
           textColor: '#92400e',
-          message: '<p>We are currently reviewing your vendor application and need some additional information to proceed.</p><p>Please review the feedback below and provide the requested documentation or clarification.</p>'
+          messageBg: '#fefce8',
+          messageColor: '#854d0e',
+          message: `
+            <p style="color: #92400e; font-size: 15px; line-height: 24px; margin: 0 0 15px 0;">
+              <strong>Your application requires additional information.</strong>
+            </p>
+            <p style="color: #a16207; font-size: 15px; line-height: 24px; margin: 0;">
+              We are reviewing your vendor application and require some additional information or documentation to proceed. Please review the feedback below carefully and provide the requested information at your earliest convenience to continue the approval process.
+            </p>
+          `,
+          nextSteps: 'Please review the specific feedback provided below and submit the requested information by replying to this email or contacting us at support@fixmate.com. Once we receive the additional information, we will promptly continue processing your application.'
+        };
+      case 'under_review':
+        return {
+          title: 'Application Under Review',
+          badge: 'IN REVIEW',
+          bgColor: 'linear-gradient(135deg, #60a5fa, #3b82f6)',
+          textColor: '#ffffff',
+          messageBg: '#dbeafe',
+          messageColor: '#1e40af',
+          message: `
+            <p style="color: #1e40af; font-size: 15px; line-height: 24px; margin: 0 0 15px 0;">
+              <strong>Your application is currently under review.</strong>
+            </p>
+            <p style="color: #1e3a8a; font-size: 15px; line-height: 24px; margin: 0;">
+              Our team is carefully reviewing your vendor application and all submitted documentation. We appreciate your patience during this process. You will receive an update once our review is complete.
+            </p>
+          `,
+          nextSteps: 'No action is required from you at this time. We typically complete our review process within 3-5 business days. If we require any additional information, we will contact you directly.'
         };
       default:
         return {
-          title: 'Application Update',
-          icon: '',
-          bgColor: '#f3f4f6',
+          title: 'Application Status Update',
+          badge: 'STATUS UPDATE',
+          bgColor: '#e5e7eb',
           textColor: '#374151',
-          message: '<p>There has been an update to your vendor application status.</p>'
+          messageBg: '#f3f4f6',
+          messageColor: '#374151',
+          message: `
+            <p style="color: #374151; font-size: 15px; line-height: 24px; margin: 0;">
+              Your vendor application status has been updated. Please review the information below for complete details.
+            </p>
+          `,
+          nextSteps: null
         };
     }
   }

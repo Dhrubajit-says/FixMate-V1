@@ -332,46 +332,17 @@ router.post('/test-email', authenticateAdmin, [
 // Admin dashboard stats
 router.get('/dashboard/stats', authenticateAdmin, async (req, res) => {
   try {
-    // Mock data for now - replace with actual database queries
-    const currentDate = new Date();
-    const lastMonth = new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1);
+    const supabase = require('../config/supabase');
     
-    const stats = {
+    let stats = {
       overview: {
-        totalUsers: 1250,
-        totalVendors: 89,
-        totalServices: 156,
-        totalBookings: 2340,
-        revenue: 125000,
-        activeBookings: 45,
-        pendingApprovals: 12
-      },
-      growth: {
-        usersGrowth: 12.5, // percentage
-        vendorsGrowth: 8.3,
-        bookingsGrowth: 15.7,
-        revenueGrowth: 23.4
-      },
-      analytics: {
-        topServices: [
-          { name: 'Plumbing', bookings: 456, revenue: 34500 },
-          { name: 'Electrical', bookings: 389, revenue: 28900 },
-          { name: 'Cleaning', bookings: 234, revenue: 15600 },
-          { name: 'Carpentry', bookings: 178, revenue: 21200 }
-        ],
-        monthlyRevenue: [
-          { month: 'Jan', revenue: 18500 },
-          { month: 'Feb', revenue: 22300 },
-          { month: 'Mar', revenue: 19800 },
-          { month: 'Apr', revenue: 25600 },
-          { month: 'May', revenue: 28900 },
-          { month: 'Jun', revenue: 31200 }
-        ],
-        userActivity: {
-          dailyActiveUsers: 234,
-          weeklyActiveUsers: 1089,
-          monthlyActiveUsers: 3456
-        }
+        totalUsers: 0,
+        totalVendors: 0,
+        totalServices: 0,
+        totalBookings: 0,
+        revenue: 0,
+        activeBookings: 0,
+        pendingApprovals: 0
       },
       systemStats: {
         serverUptime: Math.floor(process.uptime()),
@@ -379,65 +350,77 @@ router.get('/dashboard/stats', authenticateAdmin, async (req, res) => {
         activeOTPs: otpService.getStats().activeOTPs,
         emailServiceStatus: emailService.getStatus().configured ? 'healthy' : 'warning'
       },
-      recentActivity: [
-        {
-          id: 1,
-          type: 'new_user',
-          icon: '👤',
-          message: 'New user registered: john.doe@email.com',
-          timestamp: new Date().toISOString(),
-          severity: 'info'
-        },
-        {
-          id: 2,
-          type: 'vendor_approval',
-          icon: '✅',
-          message: 'Vendor application approved: ABC Plumbing Services',
-          timestamp: new Date(Date.now() - 1800000).toISOString(), // 30 min ago
-          severity: 'success'
-        },
-        {
-          id: 3,
-          type: 'booking_completed',
-          icon: '🔧',
-          message: 'Service booking completed: #BK-2024-001 ($450)',
-          timestamp: new Date(Date.now() - 3600000).toISOString(), // 1 hour ago
-          severity: 'success'
-        },
-        {
-          id: 4,
-          type: 'vendor_pending',
-          icon: '⏳',
-          message: 'New vendor application: Elite Electrical Services',
-          timestamp: new Date(Date.now() - 7200000).toISOString(), // 2 hours ago
-          severity: 'warning'
-        },
-        {
-          id: 5,
-          type: 'high_revenue',
-          icon: '💰',
-          message: 'High-value booking: Premium Home Renovation ($2,500)',
-          timestamp: new Date(Date.now() - 10800000).toISOString(), // 3 hours ago
-          severity: 'success'
+      recentActivity: [],
+      alerts: []
+    };
+
+    if (supabase) {
+      try {
+        // Fetch real vendor statistics
+        const { data: allVendors, error: vendorsError } = await supabase
+          .from('vendor_applications')
+          .select('status');
+
+        if (!vendorsError && allVendors) {
+          const approvedVendors = allVendors.filter(v => v.status === 'approved');
+          const pendingVendors = allVendors.filter(v => v.status === 'pending');
+          
+          stats.overview.totalVendors = approvedVendors.length;
+          stats.overview.pendingApprovals = pendingVendors.length;
         }
-      ],
-      alerts: [
-        {
-          id: 1,
-          type: 'pending_approvals',
-          message: '12 vendor applications pending approval',
-          severity: 'warning',
-          action: 'Review applications'
-        },
-        {
+
+        // Get recent vendor applications for activity feed
+        const { data: recentVendors, error: recentError } = await supabase
+          .from('vendor_applications')
+          .select('id, company_name, status, created_at, reviewed_at')
+          .order('created_at', { ascending: false })
+          .limit(5);
+
+        if (!recentError && recentVendors) {
+          stats.recentActivity = recentVendors.map((vendor, index) => ({
+            id: index + 1,
+            type: vendor.status === 'approved' ? 'vendor_approval' : 'vendor_pending',
+            icon: vendor.status === 'approved' ? '✅' : '⏳',
+            message: vendor.status === 'approved' 
+              ? `Vendor application approved: ${vendor.company_name}`
+              : `New vendor application: ${vendor.company_name}`,
+            timestamp: vendor.reviewed_at || vendor.created_at,
+            severity: vendor.status === 'approved' ? 'success' : 'warning'
+          }));
+        }
+
+        // Add alerts based on pending approvals
+        if (stats.overview.pendingApprovals > 0) {
+          stats.alerts.push({
+            id: 1,
+            type: 'pending_approvals',
+            message: `${stats.overview.pendingApprovals} vendor application${stats.overview.pendingApprovals !== 1 ? 's' : ''} pending approval`,
+            severity: 'warning',
+            action: 'Review applications'
+          });
+        }
+
+        // System health alert
+        stats.alerts.push({
           id: 2,
           type: 'system_health',
           message: 'All systems operational',
           severity: 'success',
           action: null
-        }
-      ]
-    };
+        });
+
+      } catch (dbError) {
+        console.error('Error fetching dashboard stats from database:', dbError);
+      }
+    }
+
+    // TODO: Implement user registration and booking system
+    // For now, these remain at 0 until those features are implemented
+    stats.overview.totalUsers = 0; // No user registration system yet
+    stats.overview.totalServices = 0; // No services catalog yet
+    stats.overview.totalBookings = 0; // No booking system yet
+    stats.overview.revenue = 0; // No payment/booking system yet
+    stats.overview.activeBookings = 0; // No booking system yet
 
     res.status(200).json({
       status: 'success',
@@ -457,27 +440,22 @@ router.get('/dashboard/stats', authenticateAdmin, async (req, res) => {
 // Get all users (admin only)
 router.get('/users', authenticateAdmin, async (req, res) => {
   try {
-    // Mock data - replace with actual database query
-    const users = [
-      {
-        id: 1,
-        name: 'John Doe',
-        email: 'john.doe@email.com',
-        phone: '+1234567890',
-        joinDate: '2024-01-15',
-        status: 'active',
-        totalBookings: 5
-      },
-      {
-        id: 2,
-        name: 'Jane Smith',
-        email: 'jane.smith@email.com',
-        phone: '+1234567891',
-        joinDate: '2024-02-20',
-        status: 'active',
-        totalBookings: 3
-      }
-    ];
+    const supabase = require('../config/supabase');
+    
+    if (!supabase) {
+      // Return empty array if Supabase is not configured
+      return res.status(200).json({
+        status: 'success',
+        data: {
+          users: [],
+          total: 0
+        }
+      });
+    }
+
+    // TODO: Fetch users from database when user registration is implemented
+    // For now, return empty array since user management is not yet implemented
+    const users = [];
 
     res.status(200).json({
       status: 'success',
@@ -502,26 +480,12 @@ router.get('/vendors', authenticateAdmin, async (req, res) => {
     const supabase = require('../config/supabase');
     
     if (!supabase) {
-      // Fallback to mock data if Supabase is not configured
-      const vendors = [
-        {
-          id: 1,
-          companyName: 'ABC Plumbing Services',
-          contactPerson: 'Mike Johnson',
-          email: 'mike@abcplumbing.com',
-          phone: '+1234567892',
-          services: ['Plumbing', 'Emergency Repairs'],
-          status: 'approved',
-          rating: 4.8,
-          joinDate: '2024-01-10'
-        }
-      ];
-
+      // Return empty array if Supabase is not configured
       return res.status(200).json({
         status: 'success',
         data: {
-          vendors,
-          total: vendors.length
+          vendors: [],
+          total: 0
         }
       });
     }
@@ -615,6 +579,73 @@ router.patch('/vendors/:id/status', authenticateAdmin, async (req, res) => {
     res.status(500).json({
       status: 'error',
       message: 'Failed to update vendor status'
+    });
+  }
+});
+
+// Delete vendor (admin only)
+router.delete('/vendors/:id', authenticateAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const supabase = require('../config/supabase');
+    
+    if (!supabase) {
+      return res.status(503).json({
+        status: 'error',
+        message: 'Database service not available'
+      });
+    }
+
+    console.log(`🗑️  Admin deleting vendor with ID: ${id}`);
+
+    // First, check if the vendor exists
+    const { data: vendor, error: fetchError } = await supabase
+      .from('vendor_applications')
+      .select('id, primary_email, company_name, status')
+      .eq('id', id)
+      .single();
+
+    if (fetchError) {
+      console.error('Error fetching vendor:', fetchError);
+      return res.status(404).json({
+        status: 'error',
+        message: 'Vendor not found'
+      });
+    }
+
+    // Delete the vendor from database
+    const { error: deleteError } = await supabase
+      .from('vendor_applications')
+      .delete()
+      .eq('id', id);
+
+    if (deleteError) {
+      console.error('Error deleting vendor:', deleteError);
+      return res.status(500).json({
+        status: 'error',
+        message: 'Failed to delete vendor from database',
+        details: process.env.NODE_ENV === 'development' ? deleteError.message : undefined
+      });
+    }
+
+    console.log(`✅ Successfully deleted vendor: ${vendor.company_name} (${vendor.primary_email})`);
+
+    res.status(200).json({
+      status: 'success',
+      message: 'Vendor deleted successfully',
+      data: {
+        vendorId: id,
+        email: vendor.primary_email,
+        companyName: vendor.company_name,
+        message: 'Email address is now available for re-registration'
+      }
+    });
+
+  } catch (error) {
+    console.error('Delete vendor error:', error);
+    res.status(500).json({
+      status: 'error',
+      message: 'Failed to delete vendor'
     });
   }
 });

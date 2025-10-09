@@ -1,11 +1,26 @@
 /**
  * Secure File URL Utility
  * Production-grade file URL handling with security controls
+ * Supports both public and private buckets with signed URL generation
  */
 
 // Environment-based configuration
 const SUPABASE_URL = process.env.REACT_APP_SUPABASE_URL || 'https://nkgbolrmuifaabdvejdo.supabase.co';
 const API_BASE_URL = process.env.REACT_APP_API_BASE_URL || 'http://localhost:5001';
+
+// Configuration for private vs public buckets
+const BUCKET_CONFIG = {
+  'vendor-licenses': { isPrivate: true },
+  'vendor-insurance': { isPrivate: true },
+  'vendor-portfolio': { isPrivate: false }, // Portfolio can be public
+  'vendor-documents': { isPrivate: true },
+  'vendor-tax-forms': { isPrivate: true },
+  'vendor-additional-documents': { isPrivate: true }
+};
+
+// Cache for signed URLs to reduce API calls
+const signedUrlCache = new Map();
+const CACHE_DURATION = 3000000; // 50 minutes (signed URLs expire in 60 minutes)
 
 /**
  * Sanitize file path to prevent path traversal attacks
@@ -47,18 +62,135 @@ const validateFileType = (filePath, expectedType) => {
 };
 
 /**
+ * Extract bucket name and file path from a Supabase URL
+ * @param {string} url - Full Supabase URL
+ * @returns {object|null} - Object with bucketName and filePath, or null if invalid
+ */
+const parseSupabaseUrl = (url) => {
+  try {
+    // Handle both public and authenticated URL formats
+    const publicMatch = url.match(/\/storage\/v1\/object\/public\/([^/]+)\/(.+)$/);
+    const authenticatedMatch = url.match(/\/storage\/v1\/object\/authenticated\/([^/]+)\/(.+)$/);
+    const signMatch = url.match(/\/storage\/v1\/object\/sign\/([^/]+)\/(.+)\?/);
+    
+    if (publicMatch) {
+      return { bucketName: publicMatch[1], filePath: publicMatch[2] };
+    } else if (authenticatedMatch) {
+      return { bucketName: authenticatedMatch[1], filePath: authenticatedMatch[2] };
+    } else if (signMatch) {
+      return { bucketName: signMatch[1], filePath: signMatch[2] };
+    }
+    
+    return null;
+  } catch (error) {
+    console.error('Error parsing Supabase URL:', error);
+    return null;
+  }
+};
+
+/**
+ * Get authentication token from localStorage
+ * @returns {string|null} - Auth token or null
+ */
+const getAuthToken = () => {
+  try {
+    return localStorage.getItem('adminToken') || localStorage.getItem('vendorToken');
+  } catch (error) {
+    console.error('Error getting auth token:', error);
+    return null;
+  }
+};
+
+/**
+ * Generate signed URL for private bucket by calling backend API
+ * @param {string} bucketName - Bucket name
+ * @param {string} filePath - File path within bucket
+ * @returns {Promise<string|null>} - Signed URL or null if failed
+ */
+const generateSignedUrl = async (bucketName, filePath) => {
+  try {
+    // Check cache first
+    const cacheKey = `${bucketName}/${filePath}`;
+    const cached = signedUrlCache.get(cacheKey);
+    
+    if (cached && Date.now() - cached.timestamp < CACHE_DURATION) {
+      console.log('✅ Using cached signed URL');
+      return cached.url;
+    }
+    
+    // Get auth token
+    const token = getAuthToken();
+    if (!token) {
+      console.warn('⚠️ No auth token available for signed URL generation');
+      return null;
+    }
+    
+    // Call backend API to generate signed URL
+    const response = await fetch(`${API_BASE_URL}/api/vendor-applications/admin/generate-signed-url`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`
+      },
+      body: JSON.stringify({
+        bucketName,
+        filePath,
+        expiresIn: 3600 // 1 hour
+      })
+    });
+    
+    if (!response.ok) {
+      const errorData = await response.json();
+      console.error('Failed to generate signed URL:', errorData.message);
+      return null;
+    }
+    
+    const data = await response.json();
+    if (data.success && data.data.signedUrl) {
+      // Cache the signed URL
+      signedUrlCache.set(cacheKey, {
+        url: data.data.signedUrl,
+        timestamp: Date.now()
+      });
+      
+      console.log('🔐 Generated signed URL for private bucket');
+      return data.data.signedUrl;
+    }
+    
+    return null;
+  } catch (error) {
+    console.error('Error generating signed URL:', error);
+    return null;
+  }
+};
+
+/**
  * Generate secure file URL with proper validation
+ * For private buckets, this returns a promise that resolves to a signed URL
+ * For public buckets, this returns a direct public URL
  * @param {string} fileKey - File key from database
  * @param {string} documentType - Type of document
  * @param {string} bucketName - Supabase bucket name
- * @returns {string|null} - Secure file URL or null if invalid
+ * @returns {Promise<string|null>|string|null} - Secure file URL or null if invalid
  */
-export const generateSecureFileUrl = (fileKey, documentType, bucketName) => {
+export const generateSecureFileUrl = async (fileKey, documentType, bucketName) => {
   try {
     // Validate inputs
     if (!fileKey || !documentType || !bucketName) {
       console.warn('Invalid parameters for file URL generation');
       return null;
+    }
+    
+    // If it's already a full URL, check if it needs to be converted to signed URL
+    if (fileKey.startsWith('http')) {
+      const parsed = parseSupabaseUrl(fileKey);
+      if (parsed && BUCKET_CONFIG[parsed.bucketName]?.isPrivate) {
+        // It's a public URL for a private bucket - generate signed URL
+        console.log(`🔄 Converting public URL to signed URL for private bucket: ${parsed.bucketName}`);
+        return await generateSignedUrl(parsed.bucketName, parsed.filePath);
+      }
+      // It's already a valid URL (could be signed or public bucket)
+      return fileKey;
     }
     
     // Sanitize file path
@@ -74,10 +206,18 @@ export const generateSecureFileUrl = (fileKey, documentType, bucketName) => {
       return null;
     }
     
-    // Generate secure URL
-    const secureUrl = `${SUPABASE_URL}/storage/v1/object/public/${bucketName}/${sanitizedPath}`;
+    // Check if bucket is private
+    const bucketConfig = BUCKET_CONFIG[bucketName];
+    if (bucketConfig && bucketConfig.isPrivate) {
+      // Generate signed URL for private bucket
+      console.log(`🔐 Generating signed URL for private bucket: ${bucketName}`);
+      return await generateSignedUrl(bucketName, sanitizedPath);
+    }
     
-    return secureUrl;
+    // Generate public URL for public bucket
+    const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/${bucketName}/${sanitizedPath}`;
+    console.log(`📂 Using public URL for public bucket: ${bucketName}`);
+    return publicUrl;
     
   } catch (error) {
     console.error('Error generating secure file URL:', error);
@@ -89,16 +229,18 @@ export const generateSecureFileUrl = (fileKey, documentType, bucketName) => {
  * Get document URL with proper bucket mapping
  * @param {string} fileKey - File key from database
  * @param {string} documentType - Type of document
- * @returns {string|null} - Secure file URL or null
+ * @returns {Promise<string|null>} - Secure file URL or null
  */
-export const getDocumentUrl = (fileKey, documentType) => {
+export const getDocumentUrl = async (fileKey, documentType) => {
   // Map document types to bucket names
+  // Each document type now has its own dedicated bucket for better maintainability
   const bucketMapping = {
     'business_license': 'vendor-licenses',
     'insurance_certificate': 'vendor-insurance',
     'portfolio_images': 'vendor-portfolio',
-    'tax_forms': 'vendor-documents',
-    'additional_documents': 'vendor-documents'
+    // Using dedicated buckets for tax forms and additional documents
+    'tax_forms': 'vendor-tax-forms',
+    'additional_documents': 'vendor-additional-documents'
   };
   
   const bucketName = bucketMapping[documentType];
@@ -107,7 +249,7 @@ export const getDocumentUrl = (fileKey, documentType) => {
     return null;
   }
   
-  return generateSecureFileUrl(fileKey, documentType, bucketName);
+  return await generateSecureFileUrl(fileKey, documentType, bucketName);
 };
 
 /**
@@ -123,19 +265,15 @@ export const isFullUrl = (url) => {
  * Get secure file URL with fallback handling
  * @param {string|object} fileData - File data (string or object with url property)
  * @param {string} documentType - Type of document
- * @returns {string|null} - Secure file URL or null
+ * @returns {Promise<string|null>} - Secure file URL or null
  */
-export const getSecureFileUrl = (fileData, documentType) => {
+export const getSecureFileUrl = async (fileData, documentType) => {
   try {
     // Handle different data formats
     let fileKey;
     if (typeof fileData === 'string') {
       fileKey = fileData;
     } else if (fileData && fileData.url) {
-      // If it's already a full URL, return it
-      if (isFullUrl(fileData.url)) {
-        return fileData.url;
-      }
       fileKey = fileData.url;
     } else if (fileData && fileData.fileKey) {
       fileKey = fileData.fileKey;
@@ -144,13 +282,19 @@ export const getSecureFileUrl = (fileData, documentType) => {
       return null;
     }
     
-    // If it's already a full URL, return it
+    // If it's already a full URL, check if it needs signed URL conversion
     if (isFullUrl(fileKey)) {
+      const parsed = parseSupabaseUrl(fileKey);
+      if (parsed && BUCKET_CONFIG[parsed.bucketName]?.isPrivate) {
+        // It's a public URL for a private bucket - generate signed URL
+        return await generateSignedUrl(parsed.bucketName, parsed.filePath);
+      }
+      // It's already a valid URL (could be signed or public bucket)
       return fileKey;
     }
     
     // Generate secure URL
-    return getDocumentUrl(fileKey, documentType);
+    return await getDocumentUrl(fileKey, documentType);
     
   } catch (error) {
     console.error('Error getting secure file URL:', error);
@@ -161,9 +305,9 @@ export const getSecureFileUrl = (fileData, documentType) => {
 /**
  * Validate and sanitize portfolio images array
  * @param {any} portfolioImages - Portfolio images data
- * @returns {Array} - Sanitized array of image URLs
+ * @returns {Promise<Array>} - Sanitized array of image URLs
  */
-export const sanitizePortfolioImages = (portfolioImages) => {
+export const sanitizePortfolioImages = async (portfolioImages) => {
   try {
     // Parse if it's a JSON string
     let images = portfolioImages;
@@ -176,10 +320,11 @@ export const sanitizePortfolioImages = (portfolioImages) => {
       return [];
     }
     
-    // Sanitize each image
-    return images
-      .map(image => getSecureFileUrl(image, 'portfolio_images'))
-      .filter(url => url !== null);
+    // Sanitize each image (in parallel for better performance)
+    const promises = images.map(image => getSecureFileUrl(image, 'portfolio_images'));
+    const urls = await Promise.all(promises);
+    
+    return urls.filter(url => url !== null);
       
   } catch (error) {
     console.error('Error sanitizing portfolio images:', error);
@@ -190,9 +335,9 @@ export const sanitizePortfolioImages = (portfolioImages) => {
 /**
  * Validate and sanitize additional documents array
  * @param {any} additionalDocuments - Additional documents data
- * @returns {Array} - Sanitized array of document URLs
+ * @returns {Promise<Array>} - Sanitized array of document URLs
  */
-export const sanitizeAdditionalDocuments = (additionalDocuments) => {
+export const sanitizeAdditionalDocuments = async (additionalDocuments) => {
   try {
     // Parse if it's a JSON string
     let documents = additionalDocuments;
@@ -205,10 +350,11 @@ export const sanitizeAdditionalDocuments = (additionalDocuments) => {
       return [];
     }
     
-    // Sanitize each document
-    return documents
-      .map(doc => getSecureFileUrl(doc, 'additional_documents'))
-      .filter(url => url !== null);
+    // Sanitize each document (in parallel for better performance)
+    const promises = documents.map(doc => getSecureFileUrl(doc, 'additional_documents'));
+    const urls = await Promise.all(promises);
+    
+    return urls.filter(url => url !== null);
       
   } catch (error) {
     console.error('Error sanitizing additional documents:', error);

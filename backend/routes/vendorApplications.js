@@ -46,7 +46,7 @@ const updateFileReferencesWithRealId = async (tempApplicationId, realApplication
             file_name: fileData.fileName,
             original_name: fileData.originalName || fileData.fileName,
             file_url: fileData.url,
-            bucket_name: fileData.bucket || 'vendor-documents',
+            bucket_name: fileData.bucket || 'vendor-additional-documents',
             file_size: fileData.size,
             content_type: fileData.mimetype,
             uploaded_at: new Date().toISOString(),
@@ -149,7 +149,9 @@ const getSecureDocumentUrl = async (supabaseUrl, applicationId) => {
   // For private buckets, generate signed URL
   if (supabaseUrl.includes('/vendor-licenses/') || 
       supabaseUrl.includes('/vendor-insurance/') || 
-      supabaseUrl.includes('/vendor-documents/')) {
+      supabaseUrl.includes('/vendor-documents/') ||
+      supabaseUrl.includes('/vendor-tax-forms/') ||
+      supabaseUrl.includes('/vendor-additional-documents/')) {
     
     // Extract bucket and file path from URL
     const urlParts = supabaseUrl.split('/storage/v1/object/public/')[1];
@@ -332,13 +334,21 @@ const uploadFileRobustly = async (file, applicationId, documentType, metadata = 
     );
 
     // Determine bucket based on document type
-    let bucketName = 'vendor-documents';
+    // Each document type has its own dedicated bucket for better maintainability
+    let bucketName;
     if (documentType === 'portfolio_image') {
       bucketName = 'vendor-portfolio';
     } else if (documentType === 'business_license') {
       bucketName = 'vendor-licenses';
     } else if (documentType === 'insurance_certificate') {
       bucketName = 'vendor-insurance';
+    } else if (documentType === 'tax_forms') {
+      bucketName = 'vendor-tax-forms';
+    } else if (documentType === 'additional_document') {
+      bucketName = 'vendor-additional-documents';
+    } else {
+      // Default fallback for unknown types
+      bucketName = 'vendor-additional-documents';
     }
 
     // Upload to Supabase with upsert enabled
@@ -1182,7 +1192,7 @@ router.get('/admin/applications/:id',
             try {
               // If it's just a file key, construct the full Supabase URL
               if (!application.tax_forms.startsWith('http')) {
-                application.tax_forms = convertFileKeyToUrl(application.tax_forms, 'vendor-documents', 'tax_forms');
+                application.tax_forms = convertFileKeyToUrl(application.tax_forms, 'vendor-tax-forms', 'tax_forms');
                 console.log('✅ Converted tax forms file key to full URL:', application.tax_forms);
               } else {
                 const signedUrl = await getSecureDocumentUrl(application.tax_forms, application.id);
@@ -1228,7 +1238,7 @@ router.get('/admin/applications/:id',
                 return getDocumentUrl(doc, application.id);
               } else if (!doc.startsWith('http')) {
                 // Convert file key to full Supabase URL
-                const baseUrl = 'https://nkgbolrmuifaabdvejdo.supabase.co/storage/v1/object/public/vendor-documents';
+                const baseUrl = `https://nkgbolrmuifaabdvejdo.supabase.co/storage/v1/object/public/vendor-additional-documents`;
                 const fullUrl = `${baseUrl}/${doc}`;
                 console.log('✅ Converted additional document file key to full URL:', fullUrl);
                 return fullUrl;
@@ -1238,7 +1248,7 @@ router.get('/admin/applications/:id',
                 return { ...doc, url: getDocumentUrl(doc.url, application.id) };
               } else if (!doc.url.startsWith('http')) {
                 // Convert file key to full Supabase URL
-                const baseUrl = 'https://nkgbolrmuifaabdvejdo.supabase.co/storage/v1/object/public/vendor-documents';
+                const baseUrl = `https://nkgbolrmuifaabdvejdo.supabase.co/storage/v1/object/public/vendor-additional-documents`;
                 const fullUrl = `${baseUrl}/${doc.url}`;
                 console.log('✅ Converted additional document object file key to full URL:', fullUrl);
                 return { ...doc, url: fullUrl };
@@ -1542,7 +1552,8 @@ router.patch('/admin/applications/:id/status',
 
       // Send email notification to vendor
       try {
-        await emailService.sendVendorStatusEmail(
+        console.log(`📧 Attempting to send status notification email to ${data.primary_email}...`);
+        const emailResult = await emailService.sendVendorStatusEmail(
           data.primary_email,
           data.company_name,
           status,
@@ -1552,10 +1563,21 @@ router.patch('/admin/applications/:id/status',
             applicationId: id
           }
         );
-        console.log(`📧 Status notification email sent to ${data.primary_email}`);
+        
+        if (emailResult.success) {
+          console.log(`✅ Status notification email sent successfully to ${data.primary_email}`);
+          console.log(`   Message ID: ${emailResult.messageId}`);
+        } else {
+          console.warn(`⚠️ Email not sent: ${emailResult.message}`);
+          if (emailResult.warning) {
+            console.warn(`   ${emailResult.warning}`);
+          }
+        }
       } catch (emailError) {
-        console.error('Failed to send status notification email:', emailError);
-        // Don't fail the request if email fails
+        console.error('❌ Failed to send status notification email:', emailError.message);
+        console.error('   Stack:', emailError.stack);
+        // Don't fail the request if email fails, but log it clearly
+        console.warn('⚠️ Status update completed, but email notification failed');
       }
 
       res.json({
@@ -2529,7 +2551,7 @@ router.get('/local-applications', async (req, res) => {
             try {
               // If it's just a file key, construct the full Supabase URL
               if (!application.tax_forms.startsWith('http')) {
-                application.tax_forms = convertFileKeyToUrl(application.tax_forms, 'vendor-documents', 'tax_forms');
+                application.tax_forms = convertFileKeyToUrl(application.tax_forms, 'vendor-tax-forms', 'tax_forms');
                 console.log('✅ Converted tax forms file key to full URL:', application.tax_forms);
               } else {
                 const signedUrl = await getSecureDocumentUrl(application.tax_forms, application.id);
@@ -2559,6 +2581,191 @@ router.get('/local-applications', async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to read local applications',
+      error: error.message
+    });
+  }
+});
+
+// Generate signed URL for private bucket document access (Admin only)
+router.post('/admin/generate-signed-url', authenticateAdmin, async (req, res) => {
+  try {
+    const { bucketName, filePath, expiresIn = 3600 } = req.body;
+
+    // Enhanced logging for debugging
+    console.log('🔐 Signed URL request:', {
+      bucketName,
+      filePath,
+      expiresIn,
+      adminId: req.admin.id
+    });
+
+    // Validate inputs
+    if (!bucketName || !filePath) {
+      console.error('❌ Missing required parameters:', { bucketName, filePath });
+      return res.status(400).json({
+        success: false,
+        message: 'Bucket name and file path are required'
+      });
+    }
+
+    // Security: Only allow access to vendor-related buckets
+    const allowedBuckets = [
+      'vendor-licenses',
+      'vendor-insurance', 
+      'vendor-portfolio',
+      'vendor-documents',
+      'vendor-tax-forms',
+      'vendor-additional-documents'
+    ];
+
+    if (!allowedBuckets.includes(bucketName)) {
+      console.error('❌ Bucket not allowed:', bucketName);
+      return res.status(403).json({
+        success: false,
+        message: 'Access to this bucket is not allowed'
+      });
+    }
+
+    if (!supabase) {
+      console.error('❌ Supabase not configured');
+      return res.status(500).json({
+        success: false,
+        message: 'Supabase not configured'
+      });
+    }
+
+    // Generate signed URL
+    console.log(`🔄 Attempting to generate signed URL for ${bucketName}/${filePath}`);
+    const { data, error } = await supabase.storage
+      .from(bucketName)
+      .createSignedUrl(filePath, expiresIn);
+
+    if (error) {
+      console.error('❌ Error generating signed URL:', {
+        bucket: bucketName,
+        path: filePath,
+        error: error.message,
+        errorDetails: error
+      });
+      return res.status(500).json({
+        success: false,
+        message: 'Failed to generate signed URL',
+        error: error.message,
+        details: `Bucket: ${bucketName}, Path: ${filePath}`
+      });
+    }
+
+    if (!data || !data.signedUrl) {
+      console.error('❌ No signed URL returned from Supabase:', { data });
+      return res.status(500).json({
+        success: false,
+        message: 'No signed URL returned from Supabase',
+        details: `Bucket: ${bucketName}, Path: ${filePath}`
+      });
+    }
+
+    // Log access for security audit
+    console.log(`✅ Signed URL generated successfully by admin ${req.admin.id} for ${bucketName}/${filePath}`);
+
+    res.json({
+      success: true,
+      data: {
+        signedUrl: data.signedUrl,
+        expiresIn,
+        expiresAt: new Date(Date.now() + expiresIn * 1000).toISOString()
+      }
+    });
+
+  } catch (error) {
+    console.error('❌ Unexpected error in signed URL generation:', {
+      error: error.message,
+      stack: error.stack
+    });
+    res.status(500).json({
+      success: false,
+      message: 'Internal server error',
+      error: error.message
+    });
+  }
+});
+
+// Batch generate signed URLs for multiple documents (Admin only)
+router.post('/admin/generate-signed-urls-batch', authenticateAdmin, async (req, res) => {
+  try {
+    const { documents, expiresIn = 3600 } = req.body;
+
+    // Validate inputs
+    if (!documents || !Array.isArray(documents)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Documents array is required'
+      });
+    }
+
+    if (!supabase) {
+      return res.status(500).json({
+        success: false,
+        message: 'Supabase not configured'
+      });
+    }
+
+    const results = [];
+    const errors = [];
+
+    // Generate signed URLs in parallel
+    const promises = documents.map(async (doc) => {
+      try {
+        const { bucketName, filePath, documentType } = doc;
+
+        if (!bucketName || !filePath) {
+          throw new Error('Missing bucket name or file path');
+        }
+
+        const { data, error } = await supabase.storage
+          .from(bucketName)
+          .createSignedUrl(filePath, expiresIn);
+
+        if (error) {
+          throw error;
+        }
+
+        return {
+          documentType,
+          bucketName,
+          filePath,
+          signedUrl: data.signedUrl,
+          expiresAt: new Date(Date.now() + expiresIn * 1000).toISOString()
+        };
+      } catch (error) {
+        errors.push({
+          documentType: doc.documentType,
+          error: error.message
+        });
+        return null;
+      }
+    });
+
+    const signedUrls = await Promise.all(promises);
+    const successfulUrls = signedUrls.filter(url => url !== null);
+
+    console.log(`🔐 Batch signed URLs generated: ${successfulUrls.length} success, ${errors.length} failed`);
+
+    res.json({
+      success: true,
+      data: {
+        signedUrls: successfulUrls,
+        errors,
+        total: documents.length,
+        successful: successfulUrls.length,
+        failed: errors.length
+      }
+    });
+
+  } catch (error) {
+    console.error('Error in batch signed URL generation:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Internal server error',
       error: error.message
     });
   }
