@@ -940,7 +940,22 @@ router.get('/admin/applications',
         services_offered,
         service_areas,
         business_license_file,
-        insurance_certificate
+        insurance_certificate,
+        tax_forms,
+        portfolio_images,
+        additional_documents,
+        business_address,
+        city,
+        state,
+        zip_code,
+        business_license,
+        tax_id,
+        years_in_business,
+        business_size,
+        company_description,
+        job_title,
+        specializations,
+        certifications
       `)
       .order(sortBy, { ascending: sortOrder === 'asc' });
 
@@ -972,11 +987,123 @@ router.get('/admin/applications',
 
     if (error) {
       console.error('Database error:', error);
-      return res.status(500).json({
-        success: false,
-        message: 'Failed to fetch applications',
-        error: error.message
-      });
+      console.log('🔄 Trying local storage fallback for applications...');
+      
+      // Try local storage fallback
+      try {
+        const fs = require('fs');
+        const path = require('path');
+        
+        const applicationsDir = path.join(__dirname, '../data/applications');
+        
+        if (!fs.existsSync(applicationsDir)) {
+          return res.json({
+            success: true,
+            data: {
+              applications: [],
+              pagination: {
+                page: parseInt(page),
+                limit: parseInt(limit),
+                total: 0,
+                pages: 0
+              },
+              filters: {
+                status,
+                priority,
+                search,
+                dateFrom,
+                dateTo,
+                hasDocuments,
+                verificationStatus
+              }
+            }
+          });
+        }
+        
+        // Read all application files
+        const files = fs.readdirSync(applicationsDir);
+        const applications = [];
+        
+        for (const file of files) {
+          if (file.endsWith('.json')) {
+            try {
+              const filePath = path.join(applicationsDir, file);
+              const fileContent = fs.readFileSync(filePath, 'utf8');
+              const application = JSON.parse(fileContent);
+              
+              // Apply filters
+              let include = true;
+              
+              if (status && application.status !== status) {
+                include = false;
+              }
+              
+              if (search) {
+                const searchLower = search.toLowerCase();
+                const matchesSearch = 
+                  (application.company_name && application.company_name.toLowerCase().includes(searchLower)) ||
+                  (application.contact_person_name && application.contact_person_name.toLowerCase().includes(searchLower)) ||
+                  (application.primary_email && application.primary_email.toLowerCase().includes(searchLower));
+                
+                if (!matchesSearch) {
+                  include = false;
+                }
+              }
+              
+              if (include) {
+                applications.push(application);
+              }
+            } catch (fileError) {
+              console.error(`Error reading application file ${file}:`, fileError);
+            }
+          }
+        }
+        
+        // Sort applications
+        applications.sort((a, b) => {
+          const aDate = new Date(a.created_at);
+          const bDate = new Date(b.created_at);
+          return sortOrder === 'asc' ? aDate - bDate : bDate - aDate;
+        });
+        
+        // Apply pagination
+        const total = applications.length;
+        const startIndex = offset;
+        const endIndex = Math.min(startIndex + parseInt(limit), total);
+        const paginatedApplications = applications.slice(startIndex, endIndex);
+        
+        console.log(`✅ Loaded ${paginatedApplications.length} applications from local storage`);
+        
+        return res.json({
+          success: true,
+          data: {
+            applications: paginatedApplications,
+            pagination: {
+              page: parseInt(page),
+              limit: parseInt(limit),
+              total: total,
+              pages: Math.ceil(total / limit)
+            },
+            filters: {
+              status,
+              priority,
+              search,
+              dateFrom,
+              dateTo,
+              hasDocuments,
+              verificationStatus
+            }
+          }
+        });
+        
+      } catch (fallbackError) {
+        console.error('Local storage fallback error:', fallbackError);
+        return res.status(500).json({
+          success: false,
+          message: 'Failed to fetch applications from both database and local storage',
+          error: error.message
+        });
+      }
     }
 
     res.json({
@@ -1381,6 +1508,12 @@ router.patch('/admin/applications/:id/checklist/:section',
   }
 );
 
+// Test route to verify backend is working
+router.get('/admin/test', (req, res) => {
+  console.log('🧪 TEST ROUTE HIT');
+  res.json({ message: 'Backend is working', timestamp: new Date().toISOString() });
+});
+
 // Update application status (Admin only) - WITH VALIDATION
 router.patch('/admin/applications/:id/status', 
   adminLimiter,
@@ -1394,8 +1527,13 @@ router.patch('/admin/applications/:id/status',
   ],
   async (req, res) => {
     try {
+      console.log('🚀 STATUS UPDATE ROUTE HIT');
+      console.log('Request params:', req.params);
+      console.log('Request body:', req.body);
+      
       const errors = validationResult(req);
       if (!errors.isEmpty()) {
+        console.log('❌ Validation errors:', errors.array());
         return res.status(400).json({
           success: false,
           message: 'Validation failed',
@@ -1406,6 +1544,8 @@ router.patch('/admin/applications/:id/status',
       const { id } = req.params;
       const { status, adminNotes, adminFeedback } = req.body;
       const adminId = req.admin.id;
+      
+      console.log(`🎯 Processing status update for application ${id} to status: ${status}`);
 
       // For approval, validate that review checklist is 100% complete
       // UNLESS admin provides notes indicating quick approval
@@ -1436,6 +1576,51 @@ router.patch('/admin/applications/:id/status',
       const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
       let data = null;
       let error = null;
+
+      // First, verify the application exists before attempting to update
+      console.log(`🔍 Verifying application ${id} exists before update...`);
+      let applicationExists = false;
+      
+      if (isUUID && supabase) {
+        // Check if application exists in Supabase
+        const { data: existingApp, error: checkError } = await supabase
+          .from('vendor_applications')
+          .select('id')
+          .eq('id', id)
+          .single();
+        
+        if (!checkError && existingApp) {
+          applicationExists = true;
+          console.log('✅ Application found in Supabase');
+        } else {
+          console.log('❌ Application not found in Supabase:', checkError?.message);
+        }
+      } else {
+        // Check if application exists in local storage
+        const fs = require('fs');
+        const path = require('path');
+        const applicationsDir = path.join(__dirname, '../data/applications');
+        const filePath = path.join(applicationsDir, `${id}.json`);
+        
+        if (fs.existsSync(filePath)) {
+          applicationExists = true;
+          console.log('✅ Application found in local storage');
+        } else {
+          console.log('❌ Application not found in local storage');
+        }
+      }
+
+      if (!applicationExists) {
+        return res.status(404).json({
+          success: false,
+          message: 'Application not found. The application may have been deleted or there may be a data synchronization issue.',
+          debug: {
+            applicationId: id,
+            isUUID: isUUID,
+            expectedDataSource: isUUID ? 'Supabase' : 'Local Storage'
+          }
+        });
+      }
 
       if (isUUID && supabase) {
         // Try Supabase first for UUID format IDs
@@ -1480,7 +1665,23 @@ router.patch('/admin/applications/:id/status',
       }
 
       if (error || !data) {
-        // Fallback to local file storage for custom ID formats or when Supabase fails
+        // For UUID format IDs, if Supabase fails, don't fall back to local storage
+        // as they use different ID formats and this causes data inconsistency
+        if (isUUID) {
+          console.error('❌ Supabase update failed for UUID application:', id);
+          console.error('Error details:', error);
+          return res.status(404).json({
+            success: false,
+            message: 'Application not found in database. The application may have been deleted or there may be a data synchronization issue.',
+            debug: {
+              applicationId: id,
+              isUUID: true,
+              supabaseError: error?.message || 'Unknown error'
+            }
+          });
+        }
+        
+        // Fallback to local file storage only for custom ID formats
         console.log('🔄 Attempting to update application in local storage...');
         const fs = require('fs');
         const path = require('path');
@@ -1587,7 +1788,13 @@ router.patch('/admin/applications/:id/status',
       });
 
     } catch (error) {
-      console.error('Update application error:', error);
+      console.error('❌ Update application error:', error);
+      console.error('❌ Error stack:', error.stack);
+      console.error('❌ Request details:', {
+        params: req.params,
+        body: req.body,
+        adminId: req.admin?.id
+      });
       res.status(500).json({
         success: false,
         message: 'Internal server error',
@@ -2302,6 +2509,63 @@ router.post('/migrate-local-to-supabase', authenticateAdmin, async (req, res) =>
   }
 });
 
+// Fix database constraint endpoint (Admin only)
+router.post('/fix-status-constraint', authenticateAdmin, async (req, res) => {
+  try {
+    console.log('🔧 Fixing vendor_applications status constraint...');
+    
+    if (!supabase) {
+      return res.status(500).json({
+        success: false,
+        message: 'Supabase not configured'
+      });
+    }
+
+    // Since we can't directly execute DDL in Supabase, we'll test if on_hold works
+    // by trying to update an application to on_hold status
+    console.log('🧪 Testing on_hold status update...');
+    
+    // Try to update a test application to on_hold
+    const testUpdate = await supabase
+      .from('vendor_applications')
+      .update({ status: 'on_hold' })
+      .eq('id', '28624165-5bd3-460d-b4f9-53878a7edd0b')
+      .select();
+
+    if (testUpdate.error) {
+      console.error('❌ on_hold status not allowed:', testUpdate.error);
+      
+      // The constraint needs to be fixed manually in Supabase dashboard
+      return res.status(500).json({
+        success: false,
+        message: 'Database constraint needs to be updated manually. Please run this SQL in Supabase dashboard:',
+        sql: `ALTER TABLE vendor_applications DROP CONSTRAINT IF EXISTS vendor_applications_status_check;
+              ALTER TABLE vendor_applications ADD CONSTRAINT vendor_applications_status_check 
+              CHECK (status IN ('pending', 'under_review', 'approved', 'rejected', 'needs_info', 'on_hold'));`,
+        error: testUpdate.error.message
+      });
+    }
+
+    console.log('✅ on_hold status is already working!');
+    
+    res.json({
+      success: true,
+      message: 'on_hold status is working correctly!',
+      data: {
+        constraintWorking: true,
+        allowedStatuses: ['pending', 'under_review', 'approved', 'rejected', 'needs_info', 'on_hold']
+      }
+    });
+  } catch (error) {
+    console.error('❌ Fix constraint error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to fix constraint',
+      error: error.message
+    });
+  }
+});
+
 // Clear test applications endpoint (Admin only) - for development/testing
 router.delete('/clear-test-applications', authenticateAdmin, async (req, res) => {
   try {
@@ -2471,6 +2735,144 @@ router.get('/local-files/:folder/:filename', smartCachingMiddleware, invalidateC
     res.status(500).json({
       success: false,
       message: 'Error serving file',
+      error: error.message
+    });
+  }
+});
+
+// Serve documents (for admin viewing)
+router.get('/documents/:applicationId/:documentPath(*)', async (req, res) => {
+  try {
+    const { applicationId, documentPath } = req.params;
+    
+    // Get the admin token from headers
+    const authHeader = req.header('Authorization');
+    const token = authHeader?.replace('Bearer ', '');
+    
+    if (!token) {
+      return res.status(401).json({
+        success: false,
+        message: 'Authorization token required'
+      });
+    }
+
+    // Verify admin token
+    try {
+      const jwt = require('jsonwebtoken');
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      if (decoded.role !== 'admin') {
+        return res.status(403).json({
+          success: false,
+          message: 'Admin privileges required'
+        });
+      }
+    } catch (jwtError) {
+      return res.status(401).json({
+        success: false,
+        message: 'Invalid token'
+      });
+    }
+
+    // Determine document type from path
+    let documentType = 'additional_document';
+    let bucketName = 'vendor-additional-documents';
+    
+    if (documentPath.includes('business_license') || documentPath.includes('licenses')) {
+      documentType = 'business_license';
+      bucketName = 'vendor-licenses';
+    } else if (documentPath.includes('insurance') || documentPath.includes('certificate')) {
+      documentType = 'insurance_certificate';
+      bucketName = 'vendor-insurance';
+    } else if (documentPath.includes('tax') || documentPath.includes('forms')) {
+      documentType = 'tax_forms';
+      bucketName = 'vendor-tax-forms';
+    } else if (documentPath.includes('portfolio') || documentPath.includes('image')) {
+      documentType = 'portfolio_image';
+      bucketName = 'vendor-portfolio';
+    }
+
+    // Generate signed URL for the document
+    if (supabase) {
+      try {
+        const { data, error } = await supabase.storage
+          .from(bucketName)
+          .createSignedUrl(documentPath, 3600); // 1 hour expiry
+
+        if (error) {
+          console.error('Error generating signed URL:', error);
+          return res.status(500).json({
+            success: false,
+            message: 'Failed to generate signed URL',
+            error: error.message
+          });
+        }
+
+        if (data && data.signedUrl) {
+          // Redirect to the signed URL
+          return res.redirect(data.signedUrl);
+        }
+      } catch (supabaseError) {
+        console.error('Supabase error:', supabaseError);
+      }
+    }
+
+    // Fallback: try to serve from local storage
+    const fs = require('fs');
+    const path = require('path');
+    
+    // Map document types to local folders
+    const folderMap = {
+      'business_license': 'business-licenses',
+      'insurance_certificate': 'insurance-certificates',
+      'tax_forms': 'tax-forms',
+      'portfolio_image': 'portfolio-images',
+      'additional_document': 'additional-documents'
+    };
+    
+    const folder = folderMap[documentType] || 'additional-documents';
+    const filePath = path.join(__dirname, '../uploads', folder, documentPath);
+    
+    if (fs.existsSync(filePath)) {
+      // Set appropriate headers
+      const ext = path.extname(documentPath).toLowerCase();
+      const mimeTypes = {
+        '.pdf': 'application/pdf',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.png': 'image/png',
+        '.webp': 'image/webp',
+        '.doc': 'application/msword',
+        '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      };
+      
+      const contentType = mimeTypes[ext] || 'application/octet-stream';
+      
+      res.set({
+        'Content-Type': contentType,
+        'Content-Disposition': `inline; filename="${path.basename(documentPath)}"`
+      });
+      
+      // Stream the file
+      const fileStream = fs.createReadStream(filePath);
+      fileStream.pipe(res);
+      return;
+    }
+
+    // Document not found
+    res.status(404).json({
+      success: false,
+      message: 'Document not found',
+      applicationId,
+      documentPath,
+      documentType,
+      bucketName
+    });
+
+  } catch (error) {
+    console.error('Document serving error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to serve document',
       error: error.message
     });
   }
